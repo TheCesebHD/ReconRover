@@ -38,3 +38,15 @@ Control software for a small airsoft recon rover (mostly indoor field). Version 
 - Comment generously, aimed at junior developers: explain what and why, JSDoc on functions.
 - The developer is learning: explain what changed and the reasoning behind it.
 - Don't assume: if a request is unclear, ask before changing anything.
+
+## How to work with me
+- I'm getting back into coding after ~5 years: explain what you change and the reasoning behind it, not just the code.
+- Comment generously, aimed at junior developers (what and why, JSDoc on functions).
+- Don't assume: if a request is unclear, ask before changing anything.
+- Work in small steps: run `npm test` after each change and commit often.
+- Deploy flow: change on the PC → commit → push → on the Pi `git pull` and restart the server. Never edit on the Pi.
+
+## Status (Dec 2026)
+- Phase 1 done: live video + track control from the phone, running on the Pi.
+- Open: long-press menu fix (v0.4.1) to verify on the phone.
+- Known issue: bench power supply too weak (under-voltage, occasional camera resets).
