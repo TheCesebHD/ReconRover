@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<!--
+  =============================================================================
+  index.html - the control page (runs in the phone's browser)
+  =============================================================================
+
+  This one file contains three languages:
+    HTML   (the tags below)       WHAT is on the page
+    CSS    (inside <style>)       HOW it looks and WHERE it sits
+    JS     (inside <script>)      WHAT it does
+
+  Everything is in one file so the server only has to deliver one thing.
+
+  Layout (phone held sideways):
+
+     [CONTROL] [VIDEO]                          [L ▲ R ▼]  [⛶]
+     ┌──────────────────────────────────────────────────────┐
+     │                    live video                        │
+     │  ▲                                                ▲  │
+     │  ▼    left thumb = left track      right track =  ▼  │
+     └──────────────────────────────────────────────────────┘
+
+  The rover has tracks, like a tank. Each thumb controls one track:
+  both ▲ = forward, both ▼ = backward, one ▲ and one ▼ = spin on the spot,
+  only one ▲ = curve.
+
+  Remember: the server reads this file once at startup. After editing it,
+  restart the server to see your changes.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Fit the page to the phone's screen and stop it from zooming when you press buttons hard. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Rover control</title>
+<style>
+  /* ===========================================================================
+     CSS: how things look and where they sit
+     =========================================================================== */
+
+  /* Include borders and padding in an element's size, so sizes are predictable. */
+  * { box-sizing: border-box; }
+
+  /* The whole page: black, no scrolling, and no text selection or zooming
+     when a thumb presses hard or slides. Without touch-action: none, a thumb
+     drag would scroll the page instead of driving. */
+  html, body { margin: 0; height: 100%; background: #000; color: #eee; overflow: hidden;
+               font-family: system-ui, sans-serif;
+               user-select: none; -webkit-user-select: none; touch-action: none; }
+
+  /* The video fills the whole screen. position: fixed + inset: 0 pins it to
+     all four edges. object-fit: contain keeps the picture's proportions
+     (black bars instead of stretching or cropping). */
+  #video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+
+  /* Big red warning over the video when no frames arrive, so a frozen
+     picture can't fool you. pointer-events: none lets touches pass through
+     it to the buttons underneath. */
+  #videoLost { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+               background: rgba(0,0,0,0.6); font-size: 28px; font-weight: bold; color: #ff5252;
+               pointer-events: none; }
+  /* The "hidden" attribute normally hides elements, but display: flex above
+     would override it. This rule makes "hidden" win again. */
+  #videoLost[hidden] { display: none; }
+
+  /* Status bar along the top edge. */
+  #top { position: fixed; top: 8px; left: 8px; right: 8px; display: flex; gap: 8px; align-items: center; }
+  .badge { padding: 4px 10px; border-radius: 6px; font-size: 14px; font-weight: bold; }
+  .ok  { background: rgba(27,94,32,0.85); }   /* green: working */
+  .bad { background: rgba(183,28,28,0.85); }  /* red: not working */
+  /* margin-left: auto pushes this badge (and everything after it) to the right. */
+  #cmd { margin-left: auto; font-family: monospace; background: rgba(0,0,0,0.5); }
+  #fullscreen { background: rgba(0,0,0,0.5); color: #eee; border: 1px solid #666; border-radius: 6px;
+                font-size: 14px; padding: 4px 10px; }
+
+  /* One column of buttons per track, pinned to the bottom corners.
+     They float on top of the video because they are also position: fixed. */
+  .track { position: fixed; bottom: 16px; display: flex; flex-direction: column;
+           align-items: center; gap: 12px; }
+  #leftTrack  { left: 16px; }
+  #rightTrack { right: 16px; }
+  .track-label { font-size: 13px; font-weight: bold; opacity: 0.7; }
+
+  /* The drive buttons. rgba(..., 0.15) is white at 15 % opacity: see-through,
+     so the video stays visible behind them. */
+  .drive { width: 84px; height: 84px; font-size: 32px; border-radius: 16px; color: #fff;
+           background: rgba(255,255,255,0.15); border: 2px solid rgba(255,255,255,0.4); }
+  /* A button that is currently held turns blue. */
+  .drive.active { background: rgba(21,101,192,0.7); border-color: #90caf9; }
+
+  /* Phone held upright: cover everything with a "turn your phone" message.
+     @media rules only apply when their condition is true. */
+  #rotate { display: none; }
+  @media (orientation: portrait) {
+    #rotate { display: flex; position: fixed; inset: 0; z-index: 10; background: #111;
+              align-items: center; justify-content: center; text-align: center; font-size: 22px; padding: 24px; }
+  }
+</style>
+</head>
+<body>
+  <!-- The video. The JavaScript below puts each new frame into this image. -->
+  <img id="video" alt="">
+  <div id="videoLost">NO VIDEO</div>
+
+  <div id="top">
+    <span id="ctrlStatus" class="badge bad">CONTROL: offline</span>
+    <span id="videoStatus" class="badge bad">VIDEO: offline</span>
+    <!-- Shows what we are currently sending, e.g. "L ▲  R ■". -->
+    <span id="cmd" class="badge">L ■  R ■</span>
+    <button id="fullscreen">⛶</button>
+  </div>
+
+  <!--
+    The drive buttons. Each button describes itself with two data- attributes
+    (any attribute starting with "data-" is allowed and readable from JS):
+      data-track  which track it controls: "left" or "right"
+      data-dir    which direction: 1 = forward, -1 = backward
+    The JavaScript handles all buttons with one loop, using these attributes.
+    So a new button only needs a new line of HTML here.
+  -->
+  <div id="leftTrack" class="track">
+    <span class="track-label">LEFT</span>
+    <button class="drive" data-track="left" data-dir="1">▲</button>
+    <button class="drive" data-track="left" data-dir="-1">▼</button>
+  </div>
+  <div id="rightTrack" class="track">
+    <span class="track-label">RIGHT</span>
+    <button class="drive" data-track="right" data-dir="1">▲</button>
+    <button class="drive" data-track="right" data-dir="-1">▼</button>
+  </div>
+
+  <div id="rotate">↻ Turn your phone sideways</div>
+
+<script>
+// =============================================================================
+// Part 1: CONTROL
+// =============================================================================
+//
+// How it works:
+//   - Holding a button drives that track, releasing it stops that track.
+//   - Every 100 ms we send the speeds of BOTH tracks to the server, even when
+//     both are 0. That steady stream is the "heartbeat": as long as it keeps
+//     coming, the server knows the phone is alive. If it stops, the server's
+//     watchdog stops the rover after 500 ms.
+//   - Each message states the COMPLETE current state ("left 1, right 0"),
+//     not a change ("left pressed"). If one message gets lost on the wifi,
+//     the next one 100 ms later repairs it automatically.
+//
+// Message sent to the server (as JSON text):
+//   { "type": "drive", "left": 1, "right": -1 }
+
+/** How often to send the current state, in milliseconds. Must stay well
+    below FAILSAFE_MS in server.js (500), or the rover will stop randomly. */
+const HEARTBEAT_MS = 100;
+
+const ctrlStatus = document.getElementById('ctrlStatus');
+const cmdEl = document.getElementById('cmd');
+
+/** The WebSocket connection to the server (null until the first connect). */
+let socket = null;
+
+/**
+ * Which buttons are currently held, per track, in the order they were pressed.
+ * Each entry is a direction: 1 (forward) or -1 (backward).
+ *
+ * Why a list and not a single value? A thumb can briefly touch ▲ and ▼ of the
+ * same track at once. The rule is: the most recently pressed button wins,
+ * and when you let go of it, the other one (if still held) takes over.
+ *
+ * This object is the ONE source of truth for the controls. Everything else
+ * (what we send, what we display) is computed from it, so they can never
+ * disagree with each other.
+ */
+const held = { left: [], right: [] };
+
+/**
+ * The speed to send for one track: the last pressed button that is still
+ * held, or 0 if none is held.
+ *
+ * @param {'left' | 'right'} track
+ * @returns {number} 1, -1 or 0
+ */
+function trackSpeed(track) {
+  // .at(-1) is the last element of the list. If the list is empty, it gives
+  // undefined, and `?? 0` replaces that with 0 (stopped).
+  return held[track].at(-1) ?? 0;
+}
+
+/**
+ * Connects to the server, and reconnects automatically whenever the
+ * connection drops (wifi gap, server restart, ...).
+ */
+function connect() {
+  // ws:// is the WebSocket protocol. location.host is the address and port
+  // this page was loaded from (e.g. "reconrover.local:3000"), so we always
+  // connect back to the same server that delivered the page.
+  socket = new WebSocket(`ws://${location.host}`);
+
+  socket.onopen = () => setBadge(ctrlStatus, true, 'CONTROL: ok');
+
+  socket.onclose = () => {
+    setBadge(ctrlStatus, false, 'CONTROL: offline');
+    // Try again in 1 second. The pause stops us from hammering the server
+    // with hundreds of attempts per second while it's unreachable.
+    setTimeout(connect, 1000);
+  };
+}
+
+/**
+ * Sends the current speed of both tracks to the server, and updates the
+ * display. Called by the heartbeat timer, and immediately on every press
+ * and release so the rover reacts without waiting for the next heartbeat.
+ */
+function send() {
+  const left = trackSpeed('left');
+  const right = trackSpeed('right');
+
+  // Only send when the connection is open; sending on a closed WebSocket
+  // throws an error. `socket?.` also covers the time before the first connect.
+  if (socket?.readyState === WebSocket.OPEN) {
+    // JSON.stringify turns the object into text, the format the server expects.
+    socket.send(JSON.stringify({ type: 'drive', left, right }));
+  }
+
+  cmdEl.textContent = `L ${arrow(left)}  R ${arrow(right)}`;
+}
+
+/**
+ * Turns a speed into a symbol for the display.
+ * @param {number} speed
+ * @returns {string} ▲ forward, ▼ backward, ■ stopped
+ */
+function arrow(speed) {
+  if (speed > 0) return '▲';
+  if (speed < 0) return '▼';
+  return '■';
+}
+
+// Give every drive button its behaviour. document.querySelectorAll('.drive')
+// finds all elements with class="drive", i.e. the four buttons above.
+for (const btn of document.querySelectorAll('.drive')) {
+  // Read this button's settings from its data- attributes.
+  // btn.dataset.track reads data-track; data-dir is text ("1" or "-1"), so
+  // Number() converts it to a number.
+  const track = btn.dataset.track;
+  const dir = Number(btn.dataset.dir);
+
+  // Pointer events cover mouse, touch and pen with one set of handlers, so
+  // the page works the same on a PC and on a phone.
+  btn.addEventListener('pointerdown', (event) => {
+    // Stop the browser's default reaction (like selecting or zooming).
+    event.preventDefault();
+
+    btn.classList.add('active'); // turn the button blue
+
+    // Remember that this direction is held (unless it already is).
+    if (!held[track].includes(dir)) {
+      held[track].push(dir);
+    }
+
+    // Send right away instead of waiting up to 100 ms for the heartbeat.
+    send();
+
+    // Keep receiving this pointer's events even if the thumb slides off the
+    // button, so its release still reaches us. This is a nice-to-have, so it
+    // comes LAST and inside try: if the browser refuses, driving still works.
+    try { btn.setPointerCapture(event.pointerId); } catch {}
+  });
+
+  // Releasing the button, or the system taking the touch away (a
+  // notification, a gesture: "pointercancel"), both count as letting go.
+  // Treating cancel like release means the rover never keeps driving just
+  // because the phone interrupted the touch.
+  const release = () => {
+    btn.classList.remove('active');
+    const index = held[track].indexOf(dir);
+    if (index !== -1) {
+      held[track].splice(index, 1); // remove that one entry from the list
+    }
+    send();
+  };
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointercancel', release);
+}
+
+// Switching apps or locking the phone: phones pause hidden pages, so a
+// release might never arrive. Let go of everything first. (The server's
+// watchdog would catch this too, but stopping on purpose is faster and
+// clearer than relying on the last safety net.)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    held.left.length = 0;   // setting length to 0 empties the list
+    held.right.length = 0;
+    document.querySelectorAll('.drive.active').forEach((b) => b.classList.remove('active'));
+    send();
+  }
+});
+
+// Start the heartbeat and connect.
+setInterval(send, HEARTBEAT_MS);
+connect();
+
+// =============================================================================
+// Part 2: VIDEO
+// =============================================================================
+//
+// The video comes from a separate program on port 8080 (µStreamer on the Pi,
+// dev/fake-camera.js on a PC) as an MJPEG stream: an endless series of JPEG
+// images.
+//
+// Why not simply <img src="http://...:8080/stream">? That works, until the
+// camera dies: then the browser keeps showing the last picture, and a frozen
+// picture looks live. So we read the stream ourselves, cut out each image,
+// show it, and count the images. No new image for 1 second = "NO VIDEO".
+//
+// The code below is three independent jobs that share two variables
+// (lastFrameAt and framesThisSecond):
+//   Job 1, readStream()   reads the stream and cuts out images
+//   Job 2, videoLoop()    restarts job 1 whenever it fails
+//   Job 3, the timer      judges once per second whether video is alive
+// Job 3 must be separate: a stalled stream doesn't cause an error, it just
+// waits forever, so job 1 can't report its own failure.
+
+/** Where the video comes from. location.hostname is the machine that served
+    this page, so this works unchanged on the Pi and on a PC. This assumes the
+    page server and the video stream always run on the same machine. */
+const VIDEO_URL = `http://${location.hostname}:8080/stream`;
+
+/** After this many milliseconds without a new image, the video counts as lost. */
+const STALL_MS = 1000;
+
+const videoEl = document.getElementById('video');
+const videoLost = document.getElementById('videoLost');
+const videoStatus = document.getElementById('videoStatus');
+
+/** When the last image arrived (from performance.now()), 0 = never. */
+let lastFrameAt = 0;
+
+/** How many images arrived since the last once-per-second check. */
+let framesThisSecond = 0;
+
+/**
+ * Shows one JPEG image in the video element.
+ * @param {Uint8Array} jpegBytes  the bytes of one complete JPEG image
+ */
+function showFrame(jpegBytes) {
+  // A Blob wraps the bytes as a file-like object of type "JPEG image".
+  // createObjectURL gives it a temporary address the <img> can display.
+  const url = URL.createObjectURL(new Blob([jpegBytes], { type: 'image/jpeg' }));
+  const old = videoEl.src;
+  videoEl.src = url;
+
+  // Free the previous image's memory, AFTER the new one is set (freeing it
+  // first could flash a broken image). Without this line, 30 images per
+  // second would fill the phone's memory within minutes.
+  if (old) URL.revokeObjectURL(old);
+
+  // Report to job 3 that an image arrived.
+  lastFrameAt = performance.now();
+  framesThisSecond++;
+}
+
+/**
+ * Finds two bytes in a row (a, then b) inside buf.
+ *
+ * @param {Uint8Array} buf   the bytes to search
+ * @param {number} a         first byte to find
+ * @param {number} b         second byte to find
+ * @param {number} [from=0]  where to start searching
+ * @returns {number}         position of `a`, or -1 if not found
+ */
+function indexOfMarker(buf, a, b, from = 0) {
+  for (let i = from; i < buf.length - 1; i++) {
+    if (buf[i] === a && buf[i + 1] === b) return i;
+  }
+  return -1;
+}
+
+/**
+ * Job 1: reads the video stream and shows every complete image in it.
+ * Runs until the stream ends or fails, then throws an error.
+ */
+async function readStream() {
+  // fetch starts the download. `await` waits until the server answers (not
+  // until the download finishes, which an endless stream never does).
+  const response = await fetch(VIDEO_URL, { cache: 'no-store' });
+
+  // A reader lets us process the data in pieces ("chunks") as they arrive.
+  const reader = response.body.getReader();
+
+  // Collects bytes until a complete image is in it.
+  // Why we need this: the network cuts the data wherever it likes. One chunk
+  // can be half an image, or the end of one image plus the start of the
+  // next. So we can't treat a chunk as an image; we collect and search.
+  let buf = new Uint8Array(0);
+
+  while (true) {
+    // Wait for the next chunk. { value, done } unpacks the two fields of the
+    // result ("destructuring"). value = the bytes, done = stream has ended.
+    const { value, done } = await reader.read();
+    if (done) throw new Error('stream ended'); // makes job 2 reconnect
+
+    // Append the new chunk. A Uint8Array has a fixed size and can't grow,
+    // so we make a bigger one and copy the old and new bytes into it.
+    const joined = new Uint8Array(buf.length + value.length);
+    joined.set(buf);                  // old bytes at the start
+    joined.set(value, buf.length);    // new bytes right after them
+    buf = joined;
+
+    // Cut out every complete image in the buffer.
+    // Every JPEG starts with the bytes FF D8 and ends with FF D9.
+    // (0xff means "ff in hexadecimal" = 255.)
+    while (true) {
+      const start = indexOfMarker(buf, 0xff, 0xd8);
+      if (start === -1) {
+        // No image start at all: only separator text between images. Drop it.
+        buf = new Uint8Array(0);
+        break;
+      }
+      const end = indexOfMarker(buf, 0xff, 0xd9, start + 2);
+      if (end === -1) {
+        // The image has started but not finished arriving. Keep it from its
+        // start onwards and wait for the next chunk.
+        buf = buf.slice(start);
+        break;
+      }
+      // A complete image: show it (end + 2 includes the FF D9 itself),
+      // remove it from the buffer, and look for the next one.
+      showFrame(buf.slice(start, end + 2));
+      buf = buf.slice(end + 2);
+    }
+  }
+}
+
+/**
+ * Job 2: keeps the video running. Whenever job 1 fails (camera unplugged,
+ * streamer restarted, wifi gap), wait a second and start it again. Forever.
+ */
+async function videoLoop() {
+  while (true) {
+    try {
+      await readStream();
+    } catch (err) {
+      console.log('[video]', err.message); // visible in the browser's console (F12)
+    }
+    // "Wait 1 second" in async code: a Promise that resolves after a timeout.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
+// Job 3: once per second, update the fps display and check for a stalled stream.
+setInterval(() => {
+  // The number of images in the last second IS the frame rate.
+  const fps = framesThisSecond;
+  framesThisSecond = 0;
+
+  // Alive = the last image is less than STALL_MS old.
+  const alive = performance.now() - lastFrameAt < STALL_MS;
+
+  // condition ? a : b picks a if the condition is true, otherwise b.
+  setBadge(videoStatus, alive, alive ? `VIDEO: ${fps} fps` : 'VIDEO: lost');
+  videoLost.hidden = alive; // show the big warning only when not alive
+}, 1000);
+
+videoLoop();
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/**
+ * Sets a status badge's text and colour.
+ * @param {HTMLElement} el   the badge element
+ * @param {boolean} ok       true = green, false = red
+ * @param {string} text      what the badge says
+ */
+function setBadge(el, ok, text) {
+  el.textContent = text;
+  el.className = `badge ${ok ? 'ok' : 'bad'}`;
+}
+
+// Fullscreen hides the browser's address bar, giving the video more room.
+// Works on Android; iPhones mostly don't allow it for web pages, so there the
+// button does nothing. requestFullscreen?.() only calls it if it exists, and
+// .catch(() => {}) ignores a refusal instead of showing an error.
+document.getElementById('fullscreen').addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+});
+</script>
+</body>
+</html>

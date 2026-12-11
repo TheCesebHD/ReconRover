@@ -1,0 +1,19 @@
+{
+  "name": "rover-control",
+  "version": "0.4.0",
+  "description": "Control server for the airsoft rover: web page + WebSocket drive commands + failsafe",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "fake-camera": "node dev/fake-camera.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
